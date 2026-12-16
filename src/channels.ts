@@ -143,7 +143,8 @@ function validateChannel(ch: any): string | null {
     case 'webhook':
       if (!ch.config.endpoint) return '缺少 endpoint';
       try {
-        new URL(ch.config.endpoint);
+        const u = new URL(ch.config.endpoint);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'endpoint 必须是 http(s) 地址';
       } catch {
         return 'endpoint 不是合法 URL';
       }

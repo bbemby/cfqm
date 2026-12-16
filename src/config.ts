@@ -99,7 +99,9 @@ export async function getConfig(kv: KVNamespace): Promise<AppConfig> {
       channels: normalizeChannels(parsed.channels),
       rules: mergeRules(DEFAULT_RULES, parsed.rules),
     };
-  } catch {
+  } catch (e) {
+    // 配置损坏回退默认会让通知静默停止，必须留日志可查
+    console.error('KV 配置解析失败，已回退默认配置（通知将暂停，请检查 app_config）:', e);
     return defaultConfig();
   }
 }
@@ -126,6 +128,7 @@ export interface RuntimeConfig {
   embyApiKey: string;
   embybossApiUrl: string;
   embybossBotToken: string;
+  embybossApiKey: string;
   tgAdminBotToken: string;
   tgAdminChatId: string;
   whitelistTitle: string;
@@ -140,6 +143,7 @@ export function resolveRuntimeConfig(
     EMBY_API_KEY?: string;
     EMBYBOSS_API_URL?: string;
     EMBYBOSS_BOT_TOKEN?: string;
+    EMBYBOSS_API_KEY?: string;
     WHITELIST_TITLE?: string;
   },
   cfg: AppConfig
@@ -149,6 +153,8 @@ export function resolveRuntimeConfig(
     embyApiKey: env.EMBY_API_KEY || cfg.embyApiKey,
     embybossApiUrl: env.EMBYBOSS_API_URL || cfg.embybossApiUrl,
     embybossBotToken: env.EMBYBOSS_BOT_TOKEN || cfg.embybossBotToken || '',
+    // 独立 API 密钥优先；未配置时回退旧 bot_token（同样走 Header 传，不再进 URL）
+    embybossApiKey: env.EMBYBOSS_API_KEY || env.EMBYBOSS_BOT_TOKEN || cfg.embybossBotToken || '',
     tgAdminBotToken: env.TG_ADMIN_BOT_TOKEN || '',
     tgAdminChatId: env.TG_ADMIN_CHAT_ID || cfg.tgAdminChatId || '',
     whitelistTitle: env.WHITELIST_TITLE || cfg.whitelistTitle,

@@ -19,13 +19,40 @@ type Bindings = {
   EMBY_API_KEY?: string;
   EMBYBOSS_API_URL?: string;
   EMBYBOSS_BOT_TOKEN?: string;
+  EMBYBOSS_API_KEY?: string;
+  EMBY_WEBHOOK_SECRET?: string;
   WHITELIST_TITLE?: string;
 };
+
+/** 常量时间字符串比较（先哈希再逐字节异或，长度不同也不提前返回） */
+async function timingSafeEqualStr(a: string, b: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b)),
+  ]);
+  const va = new Uint8Array(ha);
+  const vb = new Uint8Array(hb);
+  let diff = 0;
+  for (let i = 0; i < va.length; i++) diff |= va[i] ^ vb[i];
+  return diff === 0;
+}
 
 const app = new Hono<{ Bindings: Bindings }>();
 
 // ============ Emby Webhook ============
 app.post('/emby/webhook', async (c) => {
+  // 鉴权：Emby webhook 不支持自定义 header，secret 走 query（订阅 URL 填 .../emby/webhook?secret=xxx）
+  const webhookSecret = c.env.EMBY_WEBHOOK_SECRET;
+  if (!webhookSecret) {
+    console.error('EMBY_WEBHOOK_SECRET 未配置，拒绝 Emby webhook');
+    return c.json({ status: 'error', message: 'EMBY_WEBHOOK_SECRET not set' }, 500);
+  }
+  const providedSecret = c.req.query('secret') ?? '';
+  if (!(await timingSafeEqualStr(providedSecret, webhookSecret))) {
+    return c.json({ status: 'error', message: 'unauthorized' }, 401);
+  }
+
   const kv = c.env.CONFIG;
   const cfg = await getConfig(kv);
   const rt = resolveRuntimeConfig(c.env, cfg);
@@ -101,7 +128,7 @@ app.post('/emby/webhook', async (c) => {
   if (event.type === 'playback_start' || event.type === 'playback_stop') {
     displayName = await getDisplayName(
       rt.embybossApiUrl,
-      rt.embybossBotToken,
+      rt.embybossApiKey,
       rt.whitelistTitle,
       event.userName,
       event.userName
@@ -159,7 +186,7 @@ app.post('/tg/webhook', async (c) => {
   if (!webhookSecret) {
     return c.json({ ok: false, error: 'TG_WEBHOOK_SECRET not set' }, 500);
   }
-  if (providedSecret !== webhookSecret) {
+  if (!providedSecret || !(await timingSafeEqualStr(providedSecret, webhookSecret))) {
     return c.json({ ok: false, error: 'unauthorized' }, 401);
   }
 

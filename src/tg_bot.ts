@@ -221,9 +221,9 @@ export async function handleCallback(
         if (sub === 'skipepisodes') cfg.rules[ev].skipEpisodes = !cfg.rules[ev].skipEpisodes;
         return cfg;
       });
-      const on = sub === 'toggle' ? newCfg.rules[ev].enabled
-        : sub === 'image' ? newCfg.rules[ev].image
-        : newCfg.rules[ev].skipEpisodes;
+      const on = sub === 'toggle' ? newCfg.rules[ev]?.enabled
+        : sub === 'image' ? newCfg.rules[ev]?.image
+        : newCfg.rules[ev]?.skipEpisodes;
       return {
         text: sub === 'toggle'
           ? `${on ? '✅ 已启用' : '⭕ 已禁用'} 该事件通知`

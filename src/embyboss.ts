@@ -9,7 +9,7 @@ export interface WhitelistResult {
 
 export async function checkWhitelist(
   embybossApiUrl: string,
-  embybossBotToken: string,
+  embybossApiKey: string,
   embyUserId: string
 ): Promise<WhitelistResult> {
   if (!embybossApiUrl || !embyUserId) {
@@ -19,13 +19,15 @@ export async function checkWhitelist(
   try {
     const url = new URL(`${embybossApiUrl.replace(/\/$/, '')}/user/whitelist`);
     url.searchParams.set('emby_id', embyUserId);
-    url.searchParams.set('token', embybossBotToken);
-    // 日志脱敏：token 打码；emby_id 本身就是用户名，同样脱敏
+    // 鉴权走 Authorization 头，密钥不再进 URL（避免落进接收方/代理访问日志）
+    // 日志脱敏：emby_id 本身就是用户名，打码
     const logUrl = new URL(url.toString());
-    logUrl.searchParams.set('token', '***');
     logUrl.searchParams.set('emby_id', maskName(embyUserId));
     console.log('查白名单:', logUrl.toString());
-    const resp = await fetch(url.toString(), { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const resp = await fetch(url.toString(), {
+      headers: embybossApiKey ? { Authorization: `Bearer ${embybossApiKey}` } : {},
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
     console.log('白名单响应:', resp.status);
     if (!resp.ok) return { whitelist: false, privacy_mode: false };
     const data = await resp.json() as { whitelist?: boolean; privacy_mode?: boolean };
@@ -52,16 +54,16 @@ function maskName(name: string): string {
 /** 获取显示名：白名单加尊称，并支持隐私模式脱敏 */
 export async function getDisplayName(
   embybossApiUrl: string,
-  embybossBotToken: string,
+  embybossApiKey: string,
   whitelistTitle: string,
   embyUserId: string,
   originalName: string
 ): Promise<string> {
   // 日志只写脱敏后的名字：调用方传的 embyUserId 本身就是用户名，原样打日志等于隐私模式失效
-  console.log('getDisplayName:', { embybossApiUrl, embyUserId: maskName(embyUserId), name: maskName(originalName) });
+  console.log('getDisplayName:', { embyUserId: maskName(embyUserId), name: maskName(originalName) });
   if (!embybossApiUrl || !embyUserId) return `用户：${originalName}`;
   try {
-    const result = await checkWhitelist(embybossApiUrl, embybossBotToken, embyUserId);
+    const result = await checkWhitelist(embybossApiUrl, embybossApiKey, embyUserId);
     console.log('白名单查询结果:', result);
     if (result.whitelist) {
       const displayName = result.privacy_mode ? maskName(originalName) : originalName;

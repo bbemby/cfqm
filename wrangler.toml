@@ -24,6 +24,7 @@ WHITELIST_TITLE = "尊敬的白名单用户"
 #   wrangler secret put TG_ADMIN_CHAT_ID  # 管理员本人的 Telegram 数字 ID，未配置时管理 Bot 拒绝一切操作
 #   wrangler secret put EMBY_SERVER_URL
 #   wrangler secret put EMBY_API_KEY
+#   wrangler secret put EMBY_WEBHOOK_SECRET  # Emby 订阅 URL 填 .../emby/webhook?secret=<此值>，未配置时 webhook 一律拒绝
 # 可选：
 #   wrangler secret put EMBYBOSS_API_URL
-#   wrangler secret put EMBYBOSS_BOT_TOKEN  # 用白名单联动时必填
+#   wrangler secret put EMBYBOSS_API_KEY  # 白名单联动独立 API 密钥（Authorization: Bearer 头传）；未配置时回退 EMBYBOSS_BOT_TOKEN
