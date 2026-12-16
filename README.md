@@ -159,11 +159,12 @@ npx wrangler kv:key put --binding=CONFIG app_config '{
 cfqm 不能直连 MySQL，需要 embyboss 暴露一个 HTTP 接口：
 
 ```
-GET /user/whitelist?emby_id=<Emby用户名>&token=<bot_token>
+GET /user/whitelist?emby_id=<Emby用户名>
+Authorization: Bearer <bb_boss 的 api.secret>
 → { "whitelist": true/false, "privacy_mode": true/false }
 ```
 
-设置 secret `EMBYBOSS_API_URL` 指向 embyboss 的 API 地址、`EMBYBOSS_BOT_TOKEN` 填 bb_boss 的接口 token（必填，否则白名单查询会被拒绝）。可选通过 `WHITELIST_TITLE` 自定义尊称（默认：尊敬的白名单用户）。
+设置 secret `EMBYBOSS_API_URL` 指向 embyboss 的 API 地址、`EMBYBOSS_API_KEY` 填 bb_boss `config.json` 里 `api.secret` 的同一个值（必填，否则白名单查询会被 403 拒绝、静默返回非白名单）。可选通过 `WHITELIST_TITLE` 自定义尊称（默认：尊敬的白名单用户）。
 
 注意：`emby_id` 传的是 Emby 用户名，不是 Emby 内部 ID。
 
