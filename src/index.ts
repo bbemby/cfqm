@@ -18,7 +18,6 @@ type Bindings = {
   EMBY_SERVER_URL?: string;
   EMBY_API_KEY?: string;
   EMBYBOSS_API_URL?: string;
-  EMBYBOSS_BOT_TOKEN?: string;
   EMBYBOSS_API_KEY?: string;
   EMBY_WEBHOOK_SECRET?: string;
   WHITELIST_TITLE?: string;

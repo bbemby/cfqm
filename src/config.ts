@@ -21,7 +21,6 @@ function defaultConfig(): AppConfig {
     embyServerUrl: '',
     embyApiKey: '',
     embybossApiUrl: '',
-    embybossBotToken: '',
     whitelistTitle: '尊敬的白名单用户',
     tgAdminChatId: '',
   };
@@ -127,7 +126,6 @@ export interface RuntimeConfig {
   embyServerUrl: string;
   embyApiKey: string;
   embybossApiUrl: string;
-  embybossBotToken: string;
   embybossApiKey: string;
   tgAdminBotToken: string;
   tgAdminChatId: string;
@@ -142,19 +140,20 @@ export function resolveRuntimeConfig(
     EMBY_SERVER_URL?: string;
     EMBY_API_KEY?: string;
     EMBYBOSS_API_URL?: string;
-    EMBYBOSS_BOT_TOKEN?: string;
     EMBYBOSS_API_KEY?: string;
     WHITELIST_TITLE?: string;
   },
   cfg: AppConfig
 ): RuntimeConfig {
+  if ((env.EMBYBOSS_API_URL || cfg.embybossApiUrl) && !env.EMBYBOSS_API_KEY) {
+    console.error('EMBYBOSS_API_KEY 未配置：白名单联动不可用（bb_boss 只认 api.secret，旧 bot_token 已无效），请 wrangler secret put EMBYBOSS_API_KEY');
+  }
   return {
     embyServerUrl: env.EMBY_SERVER_URL || cfg.embyServerUrl,
     embyApiKey: env.EMBY_API_KEY || cfg.embyApiKey,
     embybossApiUrl: env.EMBYBOSS_API_URL || cfg.embybossApiUrl,
-    embybossBotToken: env.EMBYBOSS_BOT_TOKEN || cfg.embybossBotToken || '',
-    // 独立 API 密钥优先；未配置时回退旧 bot_token（同样走 Header 传，不再进 URL）
-    embybossApiKey: env.EMBYBOSS_API_KEY || env.EMBYBOSS_BOT_TOKEN || cfg.embybossBotToken || '',
+    // 只认独立 API 密钥（bb_boss api.secret）；旧 bot_token 回退已移除，配错会静默 403
+    embybossApiKey: env.EMBYBOSS_API_KEY || '',
     tgAdminBotToken: env.TG_ADMIN_BOT_TOKEN || '',
     tgAdminChatId: env.TG_ADMIN_CHAT_ID || cfg.tgAdminChatId || '',
     whitelistTitle: env.WHITELIST_TITLE || cfg.whitelistTitle,
