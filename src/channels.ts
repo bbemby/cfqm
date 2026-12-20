@@ -1,7 +1,7 @@
 /** 渠道处理器：Telegram / Bark / Webhook */
 
 import { RenderedNotification, EventType } from './types';
-import { fetchWithTimeout, withTimeout, FETCH_TIMEOUT_MS } from './http';
+import { fetchWithTimeout, withTimeout } from './http';
 
 export interface SendResult {
   channelId: string;
@@ -40,25 +40,37 @@ async function sendTelegram(
 ): Promise<void> {
   const baseUrl = `https://api.telegram.org/bot${botToken}`;
 
-  // 有海报：先下载再上传（Workers 用 fetch；海报 URL 只在 Worker 内使用，不外发）
-  if (notif.imageUrl) {
+  // 有海报：逐个候选下载再上传（海报 URL 只在 Worker 内使用，不外发、不进日志）。
+  // 分集剧照原图可达数 MB，5 秒超时不够，下载/上传单独放宽；失败打日志便于排查。
+  for (const imageUrl of notif.imageUrls ?? []) {
     try {
-      const imgResp = await fetchWithTimeout(notif.imageUrl, {
+      const imgResp = await fetchWithTimeout(imageUrl, {
         headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-      });
-      if (imgResp.ok) {
-        const imgBlob = await withTimeout(imgResp.blob(), FETCH_TIMEOUT_MS, 'poster blob timeout');
-        const formData = new FormData();
-        formData.append('chat_id', chatId);
-        formData.append('caption', buildTgMessage(notif.title, notif.content, TG_CAPTION_LIMIT));
-        formData.append('parse_mode', 'HTML');
-        formData.append('photo', imgBlob, 'poster.jpg');
-
-        const resp = await fetchWithTimeout(`${baseUrl}/sendPhoto`, { method: 'POST', body: formData });
-        if (resp.ok) return;
+      }, 15000);
+      if (!imgResp.ok) {
+        console.error('海报下载失败 status=', imgResp.status);
+        continue;
       }
-    } catch {
-      // 图片失败降级为纯文本
+      const imgBlob = await withTimeout(imgResp.blob(), 15000, 'poster blob timeout');
+      if (imgBlob.size < 1024 || imgBlob.size > 10 * 1024 * 1024) {
+        console.error('海报大小异常 bytes=', imgBlob.size);
+        continue;
+      }
+      const formData = new FormData();
+      formData.append('chat_id', chatId);
+      formData.append('caption', buildTgMessage(notif.title, notif.content, TG_CAPTION_LIMIT));
+      formData.append('parse_mode', 'HTML');
+      formData.append('photo', imgBlob, 'poster.jpg');
+
+      const resp = await fetchWithTimeout(`${baseUrl}/sendPhoto`, { method: 'POST', body: formData }, 20000);
+      if (resp.ok) {
+        console.log('海报发送成功 bytes=', imgBlob.size);
+        return;
+      }
+      console.error('sendPhoto 失败 status=', resp.status, (await resp.text()).slice(0, 200));
+    } catch (e) {
+      console.error('海报发送异常:', String(e).slice(0, 200));
+      // 继续试下一个候选，全部失败降级纯文本
     }
   }
 

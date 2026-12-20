@@ -113,33 +113,45 @@ export function buildPosterUrl(serverUrl: string, apiKey: string, itemId: string
   return apiKey ? `${url}&api_key=${encodeURIComponent(apiKey)}` : url;
 }
 
-/** 解析最优海报 URL：本集/本片自己有 Primary 就用自己的；分集没有自带海报
- *  （AI 短剧这类只有剧集级 poster.jpg 的分集）时退到剧集 Primary；Emby 查询失败时
- *  退回老行为（本集 Primary，取不到时 TG 层降级纯文本，不丢通知）。
- *  注意：本服裸 /Items/{id} 不通（代理 404），详情必须走 /Users/{userId}/Items/{id}。 */
-export async function resolvePosterUrl(
+/** 解析海报候选 URL（按优先级返回，TG 层逐个试，全部失败降级纯文本不丢通知）。
+ *  分集优先用剧集封面：分集自己的 Primary 多是剧照原图（实测 4.5MB，FYMS 不认
+ *  maxHeight 缩放参数），Worker 里下载+上传容易超时；剧集 poster 通常几十 KB。
+ *  注意：本服裸 /Items/{id} 详情不通，详情必须走 /Users/{userId}/Items/{id}。 */
+export async function resolvePosterUrls(
   serverUrl: string,
   apiKey: string,
   itemId: string,
   userId = '',
   seriesIdHint = '',
-): Promise<string> {
-  if (!serverUrl || !itemId) return '';
+  itemType = '',
+): Promise<string[]> {
+  if (!serverUrl || !itemId) return [];
   const own = buildPosterUrl(serverUrl, apiKey, itemId);
   const seriesUrl = (sid: string) => buildPosterUrl(serverUrl, apiKey, sid);
-  if (!apiKey || !userId) return seriesIdHint ? seriesUrl(seriesIdHint) : own;
+  const dedup = (urls: string[]) => [...new Set(urls.filter(Boolean))];
+  const fallback = () => dedup(seriesIdHint ? [seriesUrl(seriesIdHint), own] : [own]);
+  if (!apiKey || !userId) return fallback();
   try {
     const detailUrl = `${serverUrl.replace(/\/$/, '')}/Users/${encodeURIComponent(userId)}/Items/${encodeURIComponent(itemId)}?api_key=${encodeURIComponent(apiKey)}&Fields=SeriesId,ImageTags`;
     const resp = await fetchWithTimeout(detailUrl, {
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-    });
-    if (!resp.ok) return seriesIdHint ? seriesUrl(seriesIdHint) : own;
+    }, 10000);
+    if (!resp.ok) {
+      console.error('海报解析: 详情查询失败 status=', resp.status);
+      return fallback();
+    }
     const item: any = await resp.json();
-    if (item?.ImageTags?.Primary) return own;
     const seriesId = String(item?.SeriesId ?? seriesIdHint ?? '');
-    if (seriesId) return seriesUrl(seriesId);
-    return own;
-  } catch {
-    return seriesIdHint ? seriesUrl(seriesIdHint) : own;
+    const isEpisode = itemType === 'Episode' || item?.Type === 'Episode' || !!seriesId;
+    if (isEpisode && seriesId) {
+      // 剧集封面优先，分集剧照兜底
+      return dedup([seriesUrl(seriesId), item?.ImageTags?.Primary ? own : '']);
+    }
+    if (item?.ImageTags?.Primary) return [own];
+    if (seriesId) return dedup([seriesUrl(seriesId), own]);
+    return [own];
+  } catch (e) {
+    console.error('海报解析异常:', String(e).slice(0, 200));
+    return fallback();
   }
 }

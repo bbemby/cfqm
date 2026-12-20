@@ -2,7 +2,7 @@
 
 import { Hono } from 'hono';
 import { getConfig, resolveRuntimeConfig } from './config';
-import { parseEmbyWebhook, renderTemplate, resolvePosterUrl } from './emby';
+import { parseEmbyWebhook, renderTemplate, resolvePosterUrls } from './emby';
 import { getDisplayName } from './embyboss';
 import { notify } from './channels';
 import { isDuplicatePlayback, markPlayback } from './dedup';
@@ -155,10 +155,10 @@ app.post('/emby/webhook', async (c) => {
   // 异步推送（不阻塞 webhook 响应）：海报解析需要多查一次 Emby，也放异步里
   c.executionCtx.waitUntil(
     (async () => {
-      const imageUrl = rule.image
-        ? await resolvePosterUrl(rt.embyServerUrl, rt.embyApiKey, event.itemId, event.userId, event.seriesId)
-        : '';
-      const r = await notify(cfg.channels, event.type, { title, content, imageUrl });
+      const imageUrls = rule.image
+        ? await resolvePosterUrls(rt.embyServerUrl, rt.embyApiKey, event.itemId, event.userId, event.seriesId, event.itemType)
+        : [];
+      const r = await notify(cfg.channels, event.type, { title, content, imageUrls });
       console.log('推送结果:', JSON.stringify(r));
     })().catch((e) => {
       console.error('推送失败:', e);

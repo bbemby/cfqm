@@ -27,7 +27,8 @@ export interface EmbyEvent {
 export interface RenderedNotification {
   title: string;
   content: string;
-  imageUrl: string;
+  /** 封面候选 URL（按优先级，逐个试，全部失败降级纯文本） */
+  imageUrls: string[];
 }
 
 /** 通知规则 */
