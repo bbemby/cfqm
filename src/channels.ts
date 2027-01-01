@@ -18,9 +18,17 @@ function escapeHtml(s: string): string {
 
 /** 安全截断的 TG 消息：先在纯文本层定预算、转义后再按预算裁内容，
  *  绝不切断 HTML 实体或代理对（旧代码先转义后 slice 会切出 &am 这种非法 HTML 导致 400）。 */
-function buildTgMessage(title: string, content: string, limit: number): string {
+function buildTgMessage(title: string, content: string, limit: number, htmlContent?: string): string {
   const head = `<b>${escapeHtml(title.slice(0, 200))}</b>\n`;
   const budget = Math.max(0, limit - head.length);
+  if (htmlContent) {
+    // 富格式正文已在 format.ts 按 caption 预算截过简介；这里只做兜底：
+    // 超长先整段去掉 blockquote（简介/时间引用块），仍超长退回纯文本转义截断，
+    // 绝不硬切 HTML 标签/实体（会 400）。
+    let body = htmlContent;
+    if (body.length > budget) body = body.replace(/<blockquote>[\s\S]*?<\/blockquote>\n?/g, '');
+    if (body.length <= budget) return head + body;
+  }
   let body = escapeHtml(content);
   if (body.length > budget) {
     body = body
@@ -58,7 +66,7 @@ async function sendTelegram(
       }
       const formData = new FormData();
       formData.append('chat_id', chatId);
-      formData.append('caption', buildTgMessage(notif.title, notif.content, TG_CAPTION_LIMIT));
+      formData.append('caption', buildTgMessage(notif.title, notif.content, TG_CAPTION_LIMIT, notif.htmlContent));
       formData.append('parse_mode', 'HTML');
       formData.append('photo', imgBlob, 'poster.jpg');
 
@@ -75,7 +83,7 @@ async function sendTelegram(
   }
 
   // 纯文本
-  const message = buildTgMessage(notif.title, notif.content, TG_TEXT_LIMIT);
+  const message = buildTgMessage(notif.title, notif.content, TG_TEXT_LIMIT, notif.htmlContent);
   const resp = await fetchWithTimeout(`${baseUrl}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

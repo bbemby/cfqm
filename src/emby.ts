@@ -1,6 +1,6 @@
 /** Emby webhook 解析 */
 
-import { EmbyEvent, EventType } from './types';
+import { EmbyEvent, EventType, ItemDetails } from './types';
 import { fetchWithTimeout } from './http';
 
 const EVENT_MAP: Record<string, EventType> = {
@@ -11,6 +11,8 @@ const EVENT_MAP: Record<string, EventType> = {
   'playback.start': 'playback_start',
   'PlaybackStop': 'playback_stop',
   'playback.stop': 'playback_stop',
+  'PlaybackPause': 'playback_pause',
+  'playback.pause': 'playback_pause',
 };
 
 function ticksToStr(ticks: unknown): string {
@@ -26,8 +28,13 @@ function ticksToStr(ticks: unknown): string {
 
 function progressPct(pos: unknown, dur: unknown): string {
   const p = Number(pos), d = Number(dur);
-  if (!d || d <= 0 || isNaN(p) || isNaN(d)) return '0';
-  return String(Math.min(100, Math.round((p / d) * 100)));
+  if (!d || d <= 0 || isNaN(p) || isNaN(d) || p <= 0) return '';
+  return (Math.min(100, (p / d) * 100)).toFixed(1);
+}
+
+function numOrNull(v: unknown): number | null {
+  const n = Number(v);
+  return v == null || v === '' || isNaN(n) ? null : n;
 }
 
 export function parseEmbyWebhook(payload: any): EmbyEvent | null {
@@ -95,7 +102,11 @@ export function parseEmbyWebhook(payload: any): EmbyEvent | null {
     library,
     position: ticksToStr(posTicks),
     duration: ticksToStr(runTicks),
-    progress: type === 'playback_stop' ? progressPct(posTicks, runTicks) : '',
+    progress: type === 'media_added' ? '' : progressPct(posTicks, runTicks),
+    seriesName: String(item.SeriesName ?? ''),
+    seasonNumber: numOrNull(item.ParentIndexNumber),
+    episodeNumber: numOrNull(item.IndexNumber),
+    overview: String(item.Overview ?? ''),
   };
 }
 
@@ -113,10 +124,91 @@ export function buildPosterUrl(serverUrl: string, apiKey: string, itemId: string
   return apiKey ? `${url}&api_key=${encodeURIComponent(apiKey)}` : url;
 }
 
-/** 解析海报候选 URL（按优先级返回，TG 层逐个试，全部失败降级纯文本不丢通知）。
- *  分集优先用剧集封面：分集自己的 Primary 多是剧照原图（实测 4.5MB，FYMS 不认
- *  maxHeight 缩放参数），Worker 里下载+上传容易超时；剧集 poster 通常几十 KB。
- *  注意：本服裸 /Items/{id} 详情不通，详情必须走 /Users/{userId}/Items/{id}。 */
+const DETAIL_FIELDS =
+  'Overview,Genres,People,Studios,ProviderIds,CommunityRating,ProductionYear,RunTimeTicks,SeriesId,SeriesName,ParentIndexNumber,IndexNumber,ImageTags';
+
+function toDetails(item: any): ItemDetails {
+  const people: any[] = Array.isArray(item?.People) ? item.People : [];
+  const names = (t: string) =>
+    people.filter((x) => x?.Type === t).map((x) => String(x?.Name ?? '')).filter(Boolean);
+  const runTicks = Number(item?.RunTimeTicks ?? 0);
+  const rating = Number(item?.CommunityRating ?? 0);
+  return {
+    name: String(item?.Name ?? ''),
+    itemType: String(item?.Type ?? ''),
+    year: item?.ProductionYear ? String(item.ProductionYear) : '',
+    overview: String(item?.Overview ?? ''),
+    rating: rating > 0 ? rating : undefined,
+    genres: Array.isArray(item?.Genres) ? item.Genres.map(String) : [],
+    runtimeMinutes: runTicks > 0 ? Math.round(runTicks / 10_000_000 / 60) : undefined,
+    studios: (Array.isArray(item?.Studios) ? item.Studios : [])
+      .map((x: any) => String(x?.Name ?? x ?? '')).filter(Boolean),
+    directors: names('Director'),
+    actors: names('Actor'),
+    providerIds: (item?.ProviderIds && typeof item.ProviderIds === 'object')
+      ? Object.fromEntries(Object.entries(item.ProviderIds).map(([k, v]) => [k, String(v)]))
+      : {},
+    seriesName: String(item?.SeriesName ?? ''),
+    seasonNumber: numOrNull(item?.ParentIndexNumber),
+    episodeNumber: numOrNull(item?.IndexNumber),
+  };
+}
+
+/** 一次详情请求同时拿富格式字段与海报候选。
+ *  路径：有 userId 走 /Users/{userId}/Items/{id}，无 userId（入库事件）走裸
+ *  /Items/{id}（2027-01-01 实测 cfqm key 经域名 200）；首选失败再试另一条。
+ *  全部失败返回空详情 + 兜底海报，绝不丢通知。
+ *  分集优先剧集封面：分集 Primary 多是剧照原图（数 MB），剧集 poster 通常几十 KB。 */
+export async function fetchItemDetailsAndPosters(
+  serverUrl: string,
+  apiKey: string,
+  itemId: string,
+  userId = '',
+  seriesIdHint = '',
+  itemType = '',
+): Promise<{ details: ItemDetails; imageUrls: string[] }> {
+  const own = buildPosterUrl(serverUrl, apiKey, itemId);
+  const seriesUrl = (sid: string) => buildPosterUrl(serverUrl, apiKey, sid);
+  const dedup = (urls: string[]) => [...new Set(urls.filter(Boolean))];
+  const fallback = () => dedup(seriesIdHint ? [seriesUrl(seriesIdHint), own] : [own]);
+  if (!serverUrl || !itemId) return { details: {}, imageUrls: [] };
+  if (!apiKey) return { details: {}, imageUrls: fallback() };
+
+  const base = serverUrl.replace(/\/$/, '');
+  const q = `?api_key=${encodeURIComponent(apiKey)}&Fields=${DETAIL_FIELDS}`;
+  const paths = userId
+    ? [`/Users/${encodeURIComponent(userId)}/Items/${encodeURIComponent(itemId)}${q}`,
+       `/Items/${encodeURIComponent(itemId)}${q}`]
+    : [`/Items/${encodeURIComponent(itemId)}${q}`];
+
+  for (const path of paths) {
+    try {
+      const resp = await fetchWithTimeout(base + path, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      }, 10000);
+      if (!resp.ok) {
+        console.error('条目详情查询失败 status=', resp.status);
+        continue;
+      }
+      const item: any = await resp.json();
+      const seriesId = String(item?.SeriesId ?? seriesIdHint ?? '');
+      const isEpisode = itemType === 'Episode' || item?.Type === 'Episode' || !!seriesId;
+      const imageUrls = isEpisode && seriesId
+        ? dedup([seriesUrl(seriesId), item?.ImageTags?.Primary ? own : ''])
+        : item?.ImageTags?.Primary
+          ? [own]
+          : seriesId
+            ? dedup([seriesUrl(seriesId), own])
+            : [own];
+      return { details: toDetails(item), imageUrls };
+    } catch (e) {
+      console.error('条目详情查询异常:', String(e).slice(0, 200));
+    }
+  }
+  return { details: {}, imageUrls: fallback() };
+}
+
+/** 解析海报候选 URL（兼容旧调用） */
 export async function resolvePosterUrls(
   serverUrl: string,
   apiKey: string,
@@ -125,33 +217,5 @@ export async function resolvePosterUrls(
   seriesIdHint = '',
   itemType = '',
 ): Promise<string[]> {
-  if (!serverUrl || !itemId) return [];
-  const own = buildPosterUrl(serverUrl, apiKey, itemId);
-  const seriesUrl = (sid: string) => buildPosterUrl(serverUrl, apiKey, sid);
-  const dedup = (urls: string[]) => [...new Set(urls.filter(Boolean))];
-  const fallback = () => dedup(seriesIdHint ? [seriesUrl(seriesIdHint), own] : [own]);
-  if (!apiKey || !userId) return fallback();
-  try {
-    const detailUrl = `${serverUrl.replace(/\/$/, '')}/Users/${encodeURIComponent(userId)}/Items/${encodeURIComponent(itemId)}?api_key=${encodeURIComponent(apiKey)}&Fields=SeriesId,ImageTags`;
-    const resp = await fetchWithTimeout(detailUrl, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-    }, 10000);
-    if (!resp.ok) {
-      console.error('海报解析: 详情查询失败 status=', resp.status);
-      return fallback();
-    }
-    const item: any = await resp.json();
-    const seriesId = String(item?.SeriesId ?? seriesIdHint ?? '');
-    const isEpisode = itemType === 'Episode' || item?.Type === 'Episode' || !!seriesId;
-    if (isEpisode && seriesId) {
-      // 剧集封面优先，分集剧照兜底
-      return dedup([seriesUrl(seriesId), item?.ImageTags?.Primary ? own : '']);
-    }
-    if (item?.ImageTags?.Primary) return [own];
-    if (seriesId) return dedup([seriesUrl(seriesId), own]);
-    return [own];
-  } catch (e) {
-    console.error('海报解析异常:', String(e).slice(0, 200));
-    return fallback();
-  }
+  return (await fetchItemDetailsAndPosters(serverUrl, apiKey, itemId, userId, seriesIdHint, itemType)).imageUrls;
 }

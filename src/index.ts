@@ -2,8 +2,9 @@
 
 import { Hono } from 'hono';
 import { getConfig, resolveRuntimeConfig } from './config';
-import { parseEmbyWebhook, renderTemplate, resolvePosterUrls } from './emby';
-import { getDisplayName } from './embyboss';
+import { parseEmbyWebhook, renderTemplate, fetchItemDetailsAndPosters } from './emby';
+import { buildRichNotification } from './format';
+import { getUserDisplay } from './embyboss';
 import { notify } from './channels';
 import { isDuplicatePlayback, markPlayback } from './dedup';
 import { handleCallback, sendTgMessage, editTgMessage, handleSetCommand, getEditState, answerCallbackQuery, isAdmin } from './tg_bot';
@@ -122,43 +123,57 @@ app.post('/emby/webhook', async (c) => {
     }
   }
 
-  // embyboss 白名单
-  let displayName = `用户：${event.userName}`;
-  if (event.type === 'playback_start' || event.type === 'playback_stop') {
-    displayName = await getDisplayName(
-      rt.embybossApiUrl,
-      rt.embybossApiKey,
-      rt.whitelistTitle,
-      event.userName,
-      event.userName
-    );
-  }
+  // embyboss 白名单（称号 + 隐私打码，逻辑不变）
+  const isPlayback = event.type !== 'media_added';
+  const userDisplay = isPlayback
+    ? await getUserDisplay(rt.embybossApiUrl, rt.embybossApiKey, rt.whitelistTitle, event.userName, event.userName)
+    : { header: '', name: event.userName };
+  const displayName = userDisplay.header
+    ? `${userDisplay.header}\n用户：${userDisplay.name}`
+    : `用户：${userDisplay.name}`;
 
-  // 渲染通知
-  const vars: Record<string, string> = {
-    title: event.title,
-    user: displayName,
-    device: event.deviceName,
-    client: event.client,
-    year: event.year,
-    library: event.library,
-    position: event.position,
-    duration: event.duration,
-    progress: event.progress,
+  // 模板未被 KV 自定义（等于现行默认或旧版默认）时走橘映同款富格式；
+  // 用户在管理面板改过模板则尊重模板渲染。
+  const LEGACY_TEMPLATES: Record<string, [string, string]> = {
+    media_added: ['🎬 新片入库', '{{title}} ({{year}}) 已加入 {{library}}'],
+    playback_start: ['▶️ 播放开始', '{{title}}\n{{user}}\n设备：{{device}}\n客户端：{{client}}'],
+    playback_stop: ['⏹️ 播放停止', '{{title}}\n{{user}}\n设备：{{device}}\n客户端：{{client}}\n\n观看时长: {{position}}'],
   };
+  const def = DEFAULT_RULES[event.type];
+  const legacy = LEGACY_TEMPLATES[event.type];
+  const useRich =
+    (rule.titleTemplate === def.titleTemplate && rule.bodyTemplate === def.bodyTemplate) ||
+    (!!legacy && rule.titleTemplate === legacy[0] && rule.bodyTemplate === legacy[1]);
 
-  const title = renderTemplate(rule.titleTemplate, vars);
-  const content = renderTemplate(rule.bodyTemplate, vars);
+  console.log('推送通知:', event.type, useRich ? '(富格式)' : '(自定义模板)');
 
-  console.log('推送通知:', title);
-
-  // 异步推送（不阻塞 webhook 响应）：海报解析需要多查一次 Emby，也放异步里
+  // 异步推送（不阻塞 webhook 响应）：详情+海报一次请求补齐，取不到降级已有字段
   c.executionCtx.waitUntil(
     (async () => {
-      const imageUrls = rule.image
-        ? await resolvePosterUrls(rt.embyServerUrl, rt.embyApiKey, event.itemId, event.userId, event.seriesId, event.itemType)
-        : [];
-      const r = await notify(cfg.channels, event.type, { title, content, imageUrls });
+      const { details, imageUrls } = await fetchItemDetailsAndPosters(
+        rt.embyServerUrl, rt.embyApiKey, event.itemId, event.userId, event.seriesId, event.itemType,
+      );
+      const notif = useRich
+        ? buildRichNotification(event, details, userDisplay, rule.image ? imageUrls : [])
+        : (() => {
+            const vars: Record<string, string> = {
+              title: event.title,
+              user: displayName,
+              device: event.deviceName,
+              client: event.client,
+              year: event.year,
+              library: event.library,
+              position: event.position,
+              duration: event.duration,
+              progress: event.progress,
+            };
+            return {
+              title: renderTemplate(rule.titleTemplate, vars),
+              content: renderTemplate(rule.bodyTemplate, vars),
+              imageUrls: rule.image ? imageUrls : [],
+            };
+          })();
+      const r = await notify(cfg.channels, event.type, notif);
       console.log('推送结果:', JSON.stringify(r));
     })().catch((e) => {
       console.error('推送失败:', e);

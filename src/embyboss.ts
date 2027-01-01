@@ -51,6 +51,31 @@ function maskName(name: string): string {
   return chars[0] + '*'.repeat(chars.length - 1);
 }
 
+/** 结构化显示名：白名单称号 header + （隐私打码后的）用户名 */
+export async function getUserDisplay(
+  embybossApiUrl: string,
+  embybossApiKey: string,
+  whitelistTitle: string,
+  embyUserId: string,
+  originalName: string
+): Promise<{ header: string; name: string }> {
+  // 日志只写脱敏后的名字：调用方传的 embyUserId 本身就是用户名，原样打日志等于隐私模式失效
+  console.log('getUserDisplay:', { embyUserId: maskName(embyUserId), name: maskName(originalName) });
+  if (!embybossApiUrl || !embyUserId) return { header: '', name: originalName };
+  try {
+    const result = await checkWhitelist(embybossApiUrl, embybossApiKey, embyUserId);
+    console.log('白名单查询结果:', result);
+    if (result.whitelist) {
+      const displayName = result.privacy_mode ? maskName(originalName) : originalName;
+      console.log('最终显示名用户:', maskName(displayName));
+      return { header: `🔱👑【${whitelistTitle}】👑🔱`, name: displayName };
+    }
+  } catch (e) {
+    console.log('getUserDisplay 异常:', e);
+  }
+  return { header: '', name: originalName };
+}
+
 /** 获取显示名：白名单加尊称，并支持隐私模式脱敏 */
 export async function getDisplayName(
   embybossApiUrl: string,
@@ -59,20 +84,6 @@ export async function getDisplayName(
   embyUserId: string,
   originalName: string
 ): Promise<string> {
-  // 日志只写脱敏后的名字：调用方传的 embyUserId 本身就是用户名，原样打日志等于隐私模式失效
-  console.log('getDisplayName:', { embyUserId: maskName(embyUserId), name: maskName(originalName) });
-  if (!embybossApiUrl || !embyUserId) return `用户：${originalName}`;
-  try {
-    const result = await checkWhitelist(embybossApiUrl, embybossApiKey, embyUserId);
-    console.log('白名单查询结果:', result);
-    if (result.whitelist) {
-      const displayName = result.privacy_mode ? maskName(originalName) : originalName;
-      const finalName = `🔱👑【${whitelistTitle}】👑🔱\n用户：${displayName}`;
-      console.log('最终显示名用户:', maskName(displayName));
-      return finalName;
-    }
-  } catch (e) {
-    console.log('getDisplayName 异常:', e);
-  }
-  return `用户：${originalName}`;
+  const d = await getUserDisplay(embybossApiUrl, embybossApiKey, whitelistTitle, embyUserId, originalName);
+  return d.header ? `${d.header}\n用户：${d.name}` : `用户：${d.name}`;
 }

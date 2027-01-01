@@ -38,6 +38,7 @@ function rulesListMenu(): any {
   const events: [string, string][] = [
     ['media_added', '🎬 媒体入库'],
     ['playback_start', '▶️ 开始播放'],
+    ['playback_pause', '⏸️ 暂停播放'],
     ['playback_stop', '⏹️ 停止播放'],
   ];
   const rows: TgRow[] = [[{ text: '📋 通知规则', callback_data: 'noop' }]];
@@ -85,7 +86,7 @@ function channelsListMenu(cfg: AppConfig): any {
 
 /** 渠道详情文字 */
 function channelDetailText(ch: any): string {
-  const evNames: Record<string, string> = { media_added: '入库', playback_start: '播放开始', playback_stop: '播放停止' };
+  const evNames: Record<string, string> = { media_added: '入库', playback_start: '播放开始', playback_pause: '播放暂停', playback_stop: '播放停止' };
   const evs = (ch.events || []).map((e: string) => evNames[e] || e).join('、') || '无';
   return `📡 <b>${escapeHtml(ch.name || ch.id || '渠道')}</b>\n类型：${escapeHtml(ch.type)}\n状态：${ch.enabled ? '✔️ 启用' : '❌ 禁用'}\n事件：${escapeHtml(evs)}`;
 }
