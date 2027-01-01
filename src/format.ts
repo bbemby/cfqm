@@ -95,6 +95,40 @@ function displayTitle(event: EmbyEvent, d: ItemDetails): string {
 
 export interface UserDisplay { header: string; name: string }
 
+/** 番号链接：零额外请求、构造即准。
+ *  标准有码/素人/无码日期码走 JavBus 直达（javbus.com/<番号>）；
+ *  FC2 JavBus 不收录，走 JavDB 搜索链接兜底。提取不到/拿不准就不加，
+ *  黄果短剧、正剧等无番号标题不会拼错链。只拼链接，不抓取对方站点。 */
+export function codeLink(rawName: string): { label: string; url: string } | null {
+  const name = String(rawName ?? '').toUpperCase();
+  // FC2-PPV-1234567 / FC2-1234567
+  const fc2 = name.match(/(?<![A-Z0-9])FC2(?:-PPV)?-(\d{5,8})(?!\d)/);
+  if (fc2) {
+    return { label: 'JavDB', url: `https://javdb.com/search?q=FC2-PPV-${fc2[1]}&f=all` };
+  }
+  // 无码日期码：010123_001（一本道）/ 010123-001（加勒比），分隔符原样保留
+  const date = name.match(/(?<![0-9])(\d{6}[-_]\d{2,4})(?!\d)/);
+  if (date) {
+    return { label: 'JavBus', url: `https://www.javbus.com/${date[1]}` };
+  }
+  // 标准番号：JUQ-591 / 259LUXU-0761 / 230ORECO-237 / T28-123 / HEYZO-1234
+  // 后缀 -C/-UC 等标记不属于番号，正则只取到数字段为止自然截断
+  const std = name.match(/(?<![A-Z0-9])((?:\d{1,3}[A-Z]{1,6}|[A-Z]\d{1,3}|[A-Z]{2,6})-\d{2,5})(?!\d)/);
+  if (std) {
+    return { label: 'JavBus', url: `https://www.javbus.com/${std[1]}` };
+  }
+  return null;
+}
+
+function codeLinkLine(rawName: string): Line | null {
+  const link = codeLink(rawName);
+  if (!link) return null;
+  return {
+    plain: `🔗 ${link.label}: ${link.url}`,
+    html: `🔗 <a href="${escapeHtml(link.url)}">${link.label}</a>`,
+  };
+}
+
 export function buildRichNotification(
   event: EmbyEvent,
   details: ItemDetails,
@@ -140,6 +174,8 @@ export function buildRichNotification(
 
     const tail: Line[] = [];
     const links: { label: string; url: string }[] = [];
+    const jav = codeLink(`${details.name || event.title} ${details.seriesName || event.seriesName || ''}`);
+    if (jav) links.push(jav);
     const pid = details.providerIds ?? {};
     const tmdb = pid.Tmdb || pid.TMDb || pid.tmdb;
     const imdb = pid.Imdb || pid.IMDb || pid.imdb;
@@ -175,6 +211,7 @@ export function buildRichNotification(
   }
   lines.push(labelLine('🖥️', '服务器：', SERVER_NAME));
   lines.push({ plain: `🕐 ${time}`, html: `🕐 ${escapeHtml(time)}` });
-  const { content, htmlContent } = assemble(title, lines, overview, '📖 ', [], 220);
+  const javLine = codeLinkLine(`${details.name || event.title} ${details.seriesName || event.seriesName || ''}`);
+  const { content, htmlContent } = assemble(title, lines, overview, '📖 ', javLine ? [javLine] : [], 220);
   return { title, content, htmlContent, imageUrls };
 }
